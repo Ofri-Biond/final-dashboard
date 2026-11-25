@@ -120,3 +120,52 @@ def test_trend_panels_bucket_by_quarter_when_quarters_are_filtered():
 
     trend, _ = build_trending_panels(df, FilterState(years=(2025, 2026)))
     assert list(trend.figure.data[0].x) == ["2025", "2026"]
+
+
+def _money_ticks(axis) -> tuple:
+    return axis.tickprefix, axis.ticksuffix, axis.tickformat
+
+
+def test_trend_money_axis_spells_out_millions_with_no_si_suffix():
+    counts = _agg(pd.DataFrame({"year": [2023, 2024], "value": [10, 20]}))
+    values = _agg(pd.DataFrame({"year": [2023, 2024], "value": [50000.0, 153173.0]}))
+    fig = charts.trend_bars_and_value(counts, values, "Deals", "Total value")
+    assert _money_ticks(fig.layout.yaxis2) == ("$", "M", ",.0f")
+    assert fig.layout.yaxis.tickformat is None  # the count axis is untouched
+    assert fig.data[1].hovertemplate == "%{x}: $%{y:,.0f}M<extra></extra>"
+
+
+def test_paired_money_axis_and_hover_spell_out_millions():
+    counts = _agg(pd.DataFrame({"technologies": ["ADC", "CAR"], "value": [10, 5]}))
+    values = _agg(pd.DataFrame({"technologies": ["ADC", "CAR"], "value": [153173.0, 50.0]}))
+    fig = charts.paired_ranked_bars(counts, values, value_title="Median upfront")
+    assert _money_ticks(fig.layout.xaxis2) == ("$", "M", ",.0f")
+    assert fig.data[1].hovertemplate == "%{y}: $%{x:,.0f}M<extra></extra>"
+    assert fig.data[0].hovertemplate == "%{y}: %{x:,} deals<extra></extra>"
+
+
+def test_paired_uses_short_subplot_titles_and_no_duplicate_axis_titles():
+    counts = _agg(pd.DataFrame({"technologies": ["ADC"], "value": [10]}))
+    values = _agg(pd.DataFrame({"technologies": ["ADC"], "value": [100.0]}))
+    fig = charts.paired_ranked_bars(counts, values)
+    assert [a.text for a in fig.layout.annotations] == ["Deals", "Disclosed value"]
+    assert not fig.layout.xaxis.title.text and not fig.layout.xaxis2.title.text
+
+
+def test_money_panels_say_so_when_nothing_is_disclosed():
+    counts = _agg(pd.DataFrame({"technologies": ["ADC"], "value": [10]}))
+    no_values = _agg(pd.DataFrame({"technologies": [], "value": []}))
+    paired = charts.paired_ranked_bars(counts, no_values)
+    assert "No disclosed values in this view" in [a.text for a in paired.layout.annotations]
+
+    year_counts = _agg(pd.DataFrame({"year": [2023], "value": [10]}))
+    year_values = _agg(pd.DataFrame({"year": [], "value": []}))
+    trend = charts.trend_bars_and_value(year_counts, year_values, "Deals", "Total value")
+    assert "No disclosed values in this view" in [a.text for a in trend.layout.annotations]
+
+
+def test_money_panels_have_no_note_when_values_exist():
+    counts = _agg(pd.DataFrame({"technologies": ["ADC"], "value": [10]}))
+    values = _agg(pd.DataFrame({"technologies": ["ADC"], "value": [100.0]}))
+    fig = charts.paired_ranked_bars(counts, values)
+    assert "No disclosed values in this view" not in [a.text for a in fig.layout.annotations]

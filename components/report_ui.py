@@ -7,7 +7,7 @@ render, so anything placed in the main-page flow would be unreachable there.
 st.download_button needs its file bytes ready before it draws (there's no
 lazy/on-click data callback), and this container's body re-executes on every
 app rerun regardless of whether the popover is open. Building a multi-
-thousand-row Excel workbook or a 9-chart PDF (each kaleido image export costs
+thousand-row Excel workbook or an 8-chart PDF (each kaleido image export costs
 real wall-clock time) unconditionally on every rerun would tax every
 unrelated interaction elsewhere in the app. So each format is built once, on
 an explicit "Generate" click, cached in session_state keyed to a fingerprint
@@ -22,19 +22,21 @@ from datetime import datetime
 import pandas as pd
 import streamlit as st
 
+from components.money_selector import current_money_metric
 from lib.brief import cached_brief_for
 from lib.data import get_sync_state
 from lib.extras import get_extras_context
 from lib.facts import build_fact_pack
 from lib.filters import FilterState, describe
+from lib.money import MoneyMetric
 from lib.report import build_excel_report, build_pdf_report
 from lib.report_data import build_aggregate_tables, build_chart_panels
 
 logger = logging.getLogger(__name__)
 
 
-def _fingerprint(df: pd.DataFrame, filters: FilterState) -> tuple:
-    return (describe(filters), filters.exclude_mega_deals, tuple(df["record_id"]))
+def _fingerprint(df: pd.DataFrame, filters: FilterState, money: MoneyMetric) -> tuple:
+    return (describe(filters), filters.exclude_mega_deals, money.key, tuple(df["record_id"]))
 
 
 def _render_format_button(
@@ -78,7 +80,8 @@ def _render_format_button(
 
 def render_report_download(df_filtered: pd.DataFrame, df_all: pd.DataFrame, filters: FilterState) -> None:
     with st.popover("Download report", icon=":material/download:"):
-        fingerprint = _fingerprint(df_filtered, filters)
+        money = current_money_metric()
+        fingerprint = _fingerprint(df_filtered, filters, money)
         extras = get_extras_context(df_filtered, filters)
         fact_pack = build_fact_pack(df_filtered, df_all, filters)
         brief = cached_brief_for(fact_pack, extras)
@@ -90,7 +93,7 @@ def render_report_download(df_filtered: pd.DataFrame, df_all: pd.DataFrame, filt
             fingerprint,
             lambda generated_at: build_excel_report(
                 df_filtered, fact_pack, brief,
-                build_aggregate_tables(df_filtered, filters), extras, filters, sync_state, generated_at,
+                build_aggregate_tables(df_filtered, filters, money), extras, filters, sync_state, generated_at,
             ),
         )
         _render_format_button(
@@ -98,7 +101,7 @@ def render_report_download(df_filtered: pd.DataFrame, df_all: pd.DataFrame, filt
             fingerprint,
             lambda generated_at: build_pdf_report(
                 df_filtered, fact_pack, brief,
-                build_chart_panels(df_filtered, filters), extras, filters, sync_state, generated_at,
+                build_chart_panels(df_filtered, filters, money), extras, filters, sync_state, generated_at,
             ),
         )
 

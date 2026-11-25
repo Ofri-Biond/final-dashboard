@@ -24,6 +24,7 @@ class Coverage:
     used: int
     total: int
     undated: int = 0
+    subject: str = "value"  # what "disclosed" refers to in note(): "value", "upfront", ...
 
     @property
     def missing(self) -> int:
@@ -32,7 +33,7 @@ class Coverage:
     def note(self) -> str:
         text = f"Based on {self.used} of {self.total} deals"
         if self.missing:
-            text += f" — {self.missing} had no disclosed value"
+            text += f" — {self.missing} had no disclosed {self.subject}"
         if self.undated:
             text += f"; includes {self.undated} deals with no date"
         return text

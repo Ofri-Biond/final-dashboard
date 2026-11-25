@@ -211,3 +211,11 @@ def test_share_sums_to_100_within_group():
     assert totals.round(6).tolist() == [100.0, 100.0]
     license_share = result.frame.set_index("category").loc["License", "value"]
     assert license_share == pytest.approx(66.666667)
+
+
+def test_coverage_note_names_the_money_column_it_is_about():
+    from lib.aggregate import Coverage
+
+    assert "no disclosed value" in Coverage(used=8, total=10).note()
+    assert "2 had no disclosed upfront" in Coverage(used=8, total=10, subject="upfront").note()
+    assert "no disclosed" not in Coverage(used=10, total=10, subject="upfront").note()

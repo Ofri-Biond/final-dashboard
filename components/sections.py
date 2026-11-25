@@ -11,7 +11,9 @@ import pandas as pd
 import streamlit as st
 
 from components import states
+from components.money_selector import render_money_selector
 from lib.filters import FilterState, apply_filters
+from lib.money import MoneyMetric
 from lib.report_data import (
     ChartPanel,
     build_landscape_panels,
@@ -29,12 +31,12 @@ def _render_panel(panel: ChartPanel) -> None:
     states.plot(panel.figure, key=panel.key)
 
 
-def _render_trending_section(df: pd.DataFrame, filters: FilterState) -> None:
+def _render_trending_section(df: pd.DataFrame, filters: FilterState, money: MoneyMetric) -> None:
     st.subheader(":material/trending_up: How is the market trending?")
-    st.caption("Deal volume and disclosed value by year, and how the deal-type mix has shifted.")
+    st.caption("Deal volume and deal money by year, and how the deal-type mix has shifted.")
     left, right = st.columns([3, 2])
 
-    trend_panel, mix_panel = build_trending_panels(df, filters)
+    trend_panel, mix_panel = build_trending_panels(df, filters, money)
     with left:
         _render_panel(trend_panel)
         states.coverage_caption(trend_panel.coverage)
@@ -42,14 +44,12 @@ def _render_trending_section(df: pd.DataFrame, filters: FilterState) -> None:
         _render_panel(mix_panel)
 
 
-def _render_landscape_section(df: pd.DataFrame, filters: FilterState) -> None:
+def _render_landscape_section(df: pd.DataFrame, filters: FilterState, money: MoneyMetric) -> None:
     st.subheader(":material/explore: Where & what?")
-    st.caption("Therapeutic areas, technologies, and where deals are happening.")
-    area_col, tech_col, geo_col = st.columns(3)
+    st.caption("Technologies, and where deals are happening.")
+    tech_col, geo_col = st.columns(2)
 
-    areas_panel, tech_panel, geo_panel = build_landscape_panels(df, filters)
-    with area_col:
-        _render_panel(areas_panel)
+    tech_panel, geo_panel = build_landscape_panels(df, filters, money)
     with tech_col:
         _render_panel(tech_panel)
         states.coverage_caption(tech_panel.coverage)
@@ -108,14 +108,17 @@ def _chart_scope(df: pd.DataFrame, filters: FilterState) -> tuple[pd.DataFrame, 
 
 
 def render_sections(df: pd.DataFrame, filters: FilterState) -> None:
-    states.safe_render("Trends", _render_trending_section, df, filters)
+    money = render_money_selector()
+    states.safe_render("Trends", _render_trending_section, df, filters, money)
 
     scope = _chart_scope(df, filters)
     if scope is None:
         st.info("Pick at least one period above to see these charts.")
         return
     scoped_df, scoped_filters = scope
-    states.safe_render("Market landscape", _render_landscape_section, scoped_df, scoped_filters)
+    states.safe_render(
+        "Market landscape", _render_landscape_section, scoped_df, scoped_filters, money
+    )
     states.safe_render("Active players", _render_players_section, scoped_df)
 
 

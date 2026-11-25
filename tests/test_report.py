@@ -1,16 +1,22 @@
 import io
 import time
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 
 import openpyxl
 import pandas as pd
 
+from lib.aggregate import summarize
 from lib.brief import Brief, Insight
 from lib.facts import build_fact_pack
 from lib.filters import FilterState
 from lib.models import DEAL_COLUMNS
+from lib.money import MONEY_METRICS, money_metric
 from lib.report import build_excel_report, build_pdf_report
-from lib.report_data import build_aggregate_tables, build_chart_panels
+from lib.report_data import (
+    build_aggregate_tables,
+    build_chart_panels,
+    build_landscape_panels,
+)
 
 
 def _deal_row(i: int, **overrides) -> dict:
@@ -240,3 +246,126 @@ def test_pdf_still_builds_when_chart_export_fails(monkeypatch):
         df, fact_pack, _brief(), panels, _extras(), FilterState(), None, datetime(2026, 1, 1),
     )
     assert data.startswith(b"%PDF")
+
+
+# ---------------------------------------------------------------------------
+# Top indications removed (A) and the "Money shown as" metric (C)
+# ---------------------------------------------------------------------------
+
+
+def _panel(panels, key: str):
+    return next(p for p in panels if p.key == key)
+
+
+def _value_trace(panel, index: int = 1) -> dict:
+    """{category: value} of a money chart's value trace (row 2 of the trend, col 2 of tech)."""
+    trace = panel.figure.data[index]
+    cats = trace.x if panel.key == "trend" else trace.y
+    vals = trace.y if panel.key == "trend" else trace.x
+    return dict(zip(cats, vals, strict=True))
+
+
+def test_top_indications_panel_is_gone_from_dashboard_and_report():
+    df = _deals_frame(20)
+    panels = build_chart_panels(df, FilterState())
+    assert "areas" not in [p.key for p in panels]
+    assert [p.key for p in panels[:4]] == ["trend", "mix", "tech", "geo"]
+    assert [p.key for p in build_landscape_panels(df, FilterState())] == ["tech", "geo"]
+
+
+def test_default_metric_is_total_value_so_old_callers_are_unchanged():
+    df = _deals_frame(20)
+    default = build_chart_panels(df, FilterState())
+    explicit = build_chart_panels(df, FilterState(), money_metric("total"))
+    assert _value_trace(_panel(default, "trend")) == _value_trace(_panel(explicit, "trend"))
+    assert "total value" in _panel(default, "trend").title
+
+
+def test_each_metric_changes_both_money_charts_and_their_wording():
+    df = _deals_frame(40)
+    seen = set()
+    for metric in MONEY_METRICS.values():
+        panels = build_chart_panels(df, FilterState(), metric)
+        trend, tech = _panel(panels, "trend"), _panel(panels, "tech")
+        assert metric.label.lower() in trend.title and metric.label.lower() in tech.title
+        assert f"{metric.label} ($M)" in trend.export_sheets
+        assert f"{metric.label} ($M)" in tech.export_sheets
+        assert (trend.coverage.subject, tech.coverage.subject) == (metric.subject,) * 2
+        seen.add(tuple(sorted(_value_trace(trend).items())))
+    assert len(seen) == len(MONEY_METRICS)  # four different pictures of the same deals
+
+
+def test_median_upfront_per_year_matches_summarize_for_the_same_slice():
+    df = _deals_frame(60)
+    metric = money_metric("median_upfront")
+    trend = _panel(build_chart_panels(df, FilterState(), metric), "trend")
+    by_year = _value_trace(trend)
+    assert by_year  # the sample has disclosed upfronts in every year
+    for year, value in by_year.items():
+        expected = summarize(
+            df[df["year"] == int(year)], "median", "upfront_musd", exclude_mega=False
+        ).value
+        assert value == expected
+
+
+def test_undisclosed_upfront_is_dropped_never_counted_as_zero():
+    df = _deals_frame(60)
+    metric = money_metric("median_upfront")
+    trend = _panel(build_chart_panels(df, FilterState(), metric), "trend")
+    disclosed = int(df["upfront_musd"].notna().sum())
+    assert trend.coverage.used == disclosed < trend.coverage.total
+    assert f"{trend.coverage.missing} had no disclosed upfront" in trend.coverage.note()
+    assert min(_value_trace(trend).values()) > 0  # a 0 would mean None was imputed
+
+
+def test_mega_deal_toggle_applies_to_the_chosen_metric_but_not_to_counts():
+    df = _deals_frame(20)
+    df.loc[0, ["is_mega_deal", "upfront_musd", "year"]] = [True, 9000.0, 2020]
+    metric = money_metric("upfront")
+
+    def totals(exclude: bool):
+        panels = build_chart_panels(df, FilterState(exclude_mega_deals=exclude), metric)
+        trend = _panel(panels, "trend")
+        return sum(_value_trace(trend).values()), sum(trend.figure.data[0].y)
+
+    (with_mega, count_with), (without_mega, count_without) = totals(False), totals(True)
+    assert with_mega - without_mega == 9000.0
+    assert count_with == count_without
+
+
+def test_aggregate_tables_follow_the_chosen_metric():
+    df = _deals_frame(40)
+    metric = money_metric("median_upfront")
+    tables = build_aggregate_tables(df, FilterState(), metric)
+    assert "Median upfront ($M)" in tables["By year"].columns
+    assert "Median upfront ($M)" in tables["By technology"].columns
+    assert "Disclosed value ($M)" not in tables["By year"].columns
+
+
+def test_money_charts_cope_with_a_slice_that_has_no_disclosed_upfront():
+    df = _deals_frame(10)
+    df["upfront_musd"] = None
+    panels = build_chart_panels(df, FilterState(), money_metric("median_upfront"))
+    trend, tech = _panel(panels, "trend"), _panel(panels, "tech")
+    assert trend.coverage.used == 0
+    note = "No disclosed values in this view"
+    assert note in [a.text for a in trend.figure.layout.annotations]
+    assert note in [a.text for a in tech.figure.layout.annotations]
+
+
+def test_reports_build_with_a_non_default_metric():
+    df = _deals_frame(25)
+    filters, metric = FilterState(), money_metric("median_upfront")
+    fact_pack = build_fact_pack(df, df, filters)
+    excel = build_excel_report(
+        df, fact_pack, None, build_aggregate_tables(df, filters, metric), [],
+        filters, None, datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    wb = openpyxl.load_workbook(io.BytesIO(excel))
+    assert "Median upfront ($M)" in [c.value for c in wb["By year"][1]]
+
+    pdf = build_pdf_report(
+        df, fact_pack, None, build_chart_panels(df, filters, metric), [],
+        filters, None, datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    assert pdf.startswith(b"%PDF") and len(pdf) > 1000
