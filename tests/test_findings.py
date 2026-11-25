@@ -1,7 +1,12 @@
 import pandas as pd
 
 from lib.aggregate import Aggregate, Coverage
-from lib.findings import concentration_finding, leader_finding, mix_finding, trend_finding
+from lib.findings import (
+    concentration_finding,
+    leader_finding,
+    mix_finding,
+    trend_finding,
+)
 
 
 def _agg(frame: pd.DataFrame) -> Aggregate:
@@ -92,3 +97,86 @@ def test_concentration_finding_neutral_when_nothing_to_measure():
     frame = pd.DataFrame({"based_at": [], "value": []})
     result = concentration_finding(_agg(frame), "regions")
     assert "No regions data" in result
+
+
+def _stage_agg(rows):
+    return _agg(pd.DataFrame(rows, columns=["stage", "value"]))
+
+
+def test_stage_split_finding_names_the_split_and_the_phase_range():
+    from lib.findings import stage_split_finding
+
+    agg = _stage_agg([("Early stage", 62), ("Late stage", 30), ("Unspecified", 8)])
+    text = stage_split_finding(
+        agg, {"Early stage": "Discovery–Phase 1/2", "Late stage": "Phase 2–Marketed"}, "Unspecified"
+    )
+    assert text == (
+        "62% early stage (Discovery–Phase 1/2), 30% late stage; 8% have no phase recorded."
+    )
+
+
+def test_stage_split_finding_neutral_when_nothing_to_split():
+    from lib.findings import stage_split_finding
+
+    assert "No deals" in stage_split_finding(_stage_agg([]), {"Early stage": ""}, "Unspecified")
+
+
+def _share(rows):
+    return _agg(pd.DataFrame(rows, columns=["stage", "year", "value"]))
+
+
+def test_share_shift_finding_reports_rise_fall_and_steady():
+    from lib.findings import share_shift_finding
+
+    rising = _share([("Early", 2020, 40.0), ("Late", 2020, 60.0), ("Early", 2024, 70.0), ("Late", 2024, 30.0)])
+    assert share_shift_finding(rising, "year", "Early") == "Early rose from 40% of deals in 2020 to 70% in 2024."
+    falling = _share([("Early", 2020, 70.0), ("Early", 2024, 40.0)])
+    assert "fell from 70%" in share_shift_finding(falling, "year", "Early")
+    steady = _share([("Early", 2020, 50.0), ("Early", 2024, 50.0)])
+    assert "held at 50%" in share_shift_finding(steady, "year", "Early")
+
+
+def test_share_shift_finding_skips_periods_with_too_few_deals():
+    from lib.findings import share_shift_finding
+
+    shares = _share([("Early", 2010, 100.0), ("Early", 2020, 40.0), ("Early", 2024, 60.0)])
+    counts = _share([("Early", 2010, 1), ("Early", 2020, 20), ("Early", 2024, 30)])
+    text = share_shift_finding(shares, "year", "Early", counts=counts, min_deals=5)
+    assert "2010" not in text and "from 40% of deals in 2020 to 60% in 2024" in text
+    tiny = _share([("Early", 2010, 1)])
+    assert "Too few" in share_shift_finding(shares, "year", "Early", counts=tiny, min_deals=5)
+
+
+def test_share_shift_finding_single_period_and_empty():
+    from lib.findings import share_shift_finding
+
+    single = _share([("Early", 2024, 55.0)])
+    assert share_shift_finding(single, "year", "Early") == "Early is 55% of deals in 2024."
+    assert "Not enough" in share_shift_finding(_share([]), "year", "Early")
+
+
+def test_extremes_finding_names_highest_and_lowest():
+    from lib.findings import extremes_finding
+
+    agg = _agg(pd.DataFrame({"technologies": ["ADC", "Platform", "Peptide"], "value": [40.0, 93.0, 61.0]}))
+    assert extremes_finding(agg, "early-stage") == (
+        "Highest early-stage share: Platform (93% of its deals); lowest: ADC (40%)."
+    )
+    single = _agg(pd.DataFrame({"technologies": ["ADC"], "value": [40.0]}))
+    assert "ADC: 40%" in extremes_finding(single, "early-stage")
+    assert "Not enough" in extremes_finding(_agg(pd.DataFrame({"technologies": [], "value": []})), "early-stage")
+
+
+def test_peak_cell_finding_only_counts_cells_with_enough_disclosed_deals():
+    from lib.findings import peak_cell_finding
+
+    values = _agg(pd.DataFrame({"technologies": ["ADC", "ADC", "Peptide"], "year": [2023, 2024, 2024],
+                                "value": [900.0, 120.0, 80.0]}))
+    counts = _agg(pd.DataFrame({"technologies": ["ADC", "ADC", "Peptide"], "year": [2023, 2024, 2024],
+                                "value": [1, 5, 4]}))
+    text = peak_cell_finding(values, counts, "median upfront", min_n=3)
+    assert text == "Highest median upfront: ADC in 2024 ($120M, n=5)."  # the $900M cell has n=1
+    sparse = _agg(counts.frame.assign(value=1))
+    assert "Too few" in peak_cell_finding(values, sparse, "median upfront", min_n=3)
+    empty = _agg(pd.DataFrame({"technologies": [], "year": [], "value": []}))
+    assert "No disclosed" in peak_cell_finding(empty, empty, "median upfront", min_n=3)

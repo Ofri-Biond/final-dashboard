@@ -207,6 +207,8 @@ def build_excel_report(
         "By technology": agg_tables["By technology"],
         "By year": agg_tables["By year"],
     }
+    if "By phase" in agg_tables:
+        sheets["By phase"] = agg_tables["By phase"]
     if extras:
         sheets["Related news"] = _extras_sheet(extras)
 
@@ -339,6 +341,8 @@ def build_pdf_report(
             story.append(_chart_image(images[panel.key]))
         if panel.coverage is not None:
             story.append(_p(panel.coverage.note(), _ITALIC))
+        if panel.note:
+            story.append(_p(panel.note, _ITALIC))
         story.append(Spacer(1, 0.1 * inch))
 
     if extras:

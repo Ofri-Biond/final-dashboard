@@ -219,3 +219,23 @@ def test_coverage_note_names_the_money_column_it_is_about():
     assert "no disclosed value" in Coverage(used=8, total=10).note()
     assert "2 had no disclosed upfront" in Coverage(used=8, total=10, subject="upfront").note()
     assert "no disclosed" not in Coverage(used=10, total=10, subject="upfront").note()
+
+
+def test_disclosed_counts_count_exactly_the_rows_a_money_aggregate_measures():
+    from lib.aggregate import disclosed_counts
+
+    df = pd.DataFrame({
+        "tech": ["A", "A", "A", "B"],
+        "year": [2024, 2024, 2024, 2025],
+        "upfront_musd": [10.0, None, 30.0, 5.0],
+        "is_mega_deal": [False, False, True, False],
+    })
+    counts = disclosed_counts(df, by="tech", value_col="upfront_musd", year_col="year")
+    medians = aggregate(df, by="tech", measure="median", value_col="upfront_musd", year_col="year")
+    assert counts.frame["value"].tolist() == [2, 1]  # the None is not a disclosed deal
+    assert counts.coverage == medians.coverage
+
+    without_mega = disclosed_counts(
+        df, by="tech", value_col="upfront_musd", year_col="year", exclude_mega=True
+    )
+    assert without_mega.frame["value"].tolist() == [1, 1]

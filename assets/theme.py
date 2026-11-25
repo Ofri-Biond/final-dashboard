@@ -76,6 +76,51 @@ def register(palette_name: str = "Default") -> None:
     pio.templates.default = "biond"
 
 
+UNSPECIFIED_COLOR = "#C9D3D8"  # neutral gray: "no phase recorded" must never look like a stage
+
+
+def _active_colorway() -> list[str]:
+    if "biond" not in pio.templates:
+        return PALETTE
+    return list(pio.templates["biond"].layout.colorway or PALETTE)
+
+
+def stage_colors(labels: list[str], unspecified: str) -> dict[str, str]:
+    """One color per stage label from the active palette (so the colorblind-safe
+    choice applies), "Unspecified" always neutral gray."""
+    colorway = _active_colorway()
+    named = [label for label in labels if label != unspecified]
+    colors = {label: colorway[i % len(colorway)] for i, label in enumerate(named)}
+    colors[unspecified] = UNSPECIFIED_COLOR
+    return colors
+
+
+def tint(hex_color: str, amount: float) -> str:
+    """Mix `hex_color` with white; amount 0 = the color, 1 = white."""
+    hex_color = hex_color.lstrip("#")
+    rgb = [int(hex_color[i : i + 2], 16) for i in (0, 2, 4)]
+    mixed = [round(c + (255 - c) * amount) for c in rgb]
+    return "#{:02X}{:02X}{:02X}".format(*mixed)
+
+
+def phase_colors(
+    stage_phases: list[tuple[str, tuple[str, ...]]], stage_palette: dict[str, str], unspecified: str
+) -> dict[str, str]:
+    """Phase -> color: each stage's phases are a light-to-full ramp of that stage's
+    color, so a phase chart shows both progression and the early/late boundary.
+    Phases outside every stage (incl. "Unspecified") get the neutral gray."""
+    colors: dict[str, str] = {}
+    for stage, phases in stage_phases:
+        base = stage_palette.get(stage, UNSPECIFIED_COLOR)
+        steps = len(phases)
+        for i, phase in enumerate(phases):
+            # lightest tint 0.6 -> full color; a single phase gets the full color
+            amount = 0.6 * (steps - 1 - i) / (steps - 1) if steps > 1 else 0.0
+            colors[phase] = tint(base, amount)
+    colors[unspecified] = UNSPECIFIED_COLOR
+    return colors
+
+
 def primary_color() -> str:
     """The active palette's lead color, for single-hue scales (e.g. the activity
     heatmap) that should track the user's palette choice rather than a fixed color.

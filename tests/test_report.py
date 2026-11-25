@@ -15,8 +15,11 @@ from lib.report import build_excel_report, build_pdf_report
 from lib.report_data import (
     build_aggregate_tables,
     build_chart_panels,
+    build_cross_panels,
     build_landscape_panels,
+    build_phase_panels,
 )
+from lib.stages import StageGroups
 
 
 def _deal_row(i: int, **overrides) -> dict:
@@ -126,7 +129,7 @@ def test_excel_sheets_and_order():
         df, fact_pack, _brief(), agg_tables, _extras(), FilterState(), None, datetime(2026, 1, 1),
     )
     wb = openpyxl.load_workbook(io.BytesIO(data))
-    assert wb.sheetnames == ["Summary", "Deals", "By technology", "By year", "Related news"]
+    assert wb.sheetnames == ["Summary", "Deals", "By technology", "By year", "By phase", "Related news"]
 
 
 def test_excel_no_related_news_sheet_when_no_matches():
@@ -269,7 +272,6 @@ def test_top_indications_panel_is_gone_from_dashboard_and_report():
     df = _deals_frame(20)
     panels = build_chart_panels(df, FilterState())
     assert "areas" not in [p.key for p in panels]
-    assert [p.key for p in panels[:4]] == ["trend", "mix", "tech", "geo"]
     assert [p.key for p in build_landscape_panels(df, FilterState())] == ["tech", "geo"]
 
 
@@ -369,3 +371,204 @@ def test_reports_build_with_a_non_default_metric():
         filters, None, datetime(2026, 1, 1, tzinfo=UTC),
     )
     assert pdf.startswith(b"%PDF") and len(pdf) > 1000
+
+
+# ---------------------------------------------------------------------------
+# Phase view (D) and cross views (E)
+# ---------------------------------------------------------------------------
+
+_PHASES = ["Preclinical", "Phase 1", "Phase 1/2", "Phase 2", "Phase 3", None, "Unspecified"]
+_TECHS = [["ADC"], ["Small molecule"], ["ADC", "Peptide"]]
+
+
+def _phased_frame(n: int = 60) -> pd.DataFrame:
+    """Deals spread over phases, technologies, years, with a few undated rows."""
+    rows = [
+        _deal_row(
+            i, phase=_PHASES[i % len(_PHASES)], technologies=_TECHS[i % len(_TECHS)],
+            year=None if i % 11 == 0 else 2020 + i % 4,
+            period=None if i % 11 == 0 else f"{2020 + i % 4}-Q1",
+        )
+        for i in range(n)
+    ]
+    return pd.DataFrame(rows)
+
+
+def test_chart_panels_include_the_four_new_views_in_dashboard_order():
+    keys = [p.key for p in build_chart_panels(_phased_frame(), FilterState())]
+    assert keys[:9] == [
+        "trend", "mix", "tech", "phase", "phase_stage", "geo", "cross_tech_phase",
+        "cross_tech_upfront", "invest_players",
+    ]
+
+
+def test_phase_panel_counts_match_value_counts_for_the_same_filters():
+    df = _phased_frame()
+    for filters in (FilterState(), FilterState(technologies=("ADC",))):
+        from lib.filters import apply_filters
+
+        sliced = apply_filters(df, filters)
+        phase_panel, _ = build_phase_panels(sliced, filters)
+        shown = {}
+        for trace in phase_panel.figure.data:
+            shown.update(dict(zip(trace.y, trace.x, strict=True)))
+        expected = sliced["phase"].fillna("Unspecified").value_counts().to_dict()
+        assert shown == expected  # every phase present appears, none invented
+
+
+def test_phase_panel_orders_phases_by_pipeline_and_puts_unspecified_last():
+    phase_panel, _ = build_phase_panels(_phased_frame(), FilterState())
+    order = list(phase_panel.figure.layout.yaxis.categoryarray)[::-1]  # top -> bottom
+    assert order == ["Preclinical", "Phase 1", "Phase 1/2", "Phase 2", "Phase 3", "Unspecified"]
+    table = phase_panel.export_sheets["Deals by phase"]
+    assert table["Phase"].tolist() == order
+    assert table["Deal count"].sum() == 60 and round(table["% of deals"].sum()) == 100
+
+
+def test_early_vs_late_shares_sum_to_100_per_year_and_undated_are_noted():
+    df = _phased_frame()
+    _, stage_panel = build_phase_panels(df, FilterState())
+    shares = stage_panel.export_sheets["Stage share (%)"]
+    assert shares.groupby("year")["value" if "value" in shares else "% of deals"].sum().round(6).eq(100).all()
+    undated = int(df["year"].isna().sum())
+    assert undated > 0 and f"{undated} deals with no date" in stage_panel.note
+    counts = stage_panel.export_sheets["Stage deal count"]
+    assert counts["Deals"].sum() == len(df) - undated
+
+
+def test_stage_groups_come_from_config_so_changing_them_changes_the_chart_without_code():
+    df = _phased_frame()
+    default = build_phase_panels(df, FilterState())[1]
+    moved = StageGroups(groups=(("Early stage", ("Preclinical",)), ("Late stage", ("Phase 1", "Phase 1/2", "Phase 2", "Phase 3"))))
+    custom = build_phase_panels(df, FilterState(), stages=moved)[1]
+    assert default.export_sheets["Stage share (%)"].to_dict() != custom.export_sheets["Stage share (%)"].to_dict()
+    early_default = default.figure.data[0].y
+    early_custom = custom.figure.data[0].y
+    assert tuple(early_default) != tuple(early_custom)
+
+
+def test_stage_panel_buckets_by_quarter_when_quarters_are_filtered():
+    df = _phased_frame()
+    _, stage_panel = build_phase_panels(df, FilterState(periods=("2020-Q1",)))
+    assert stage_panel.title.endswith("by quarter")
+
+
+def test_tech_x_phase_shares_sum_to_100_per_technology_and_cover_the_top_10_only():
+    df = _phased_frame()
+    panel, _ = build_cross_panels(df, FilterState())
+    sheet = panel.export_sheets["Technology x phase"]
+    assert sheet.groupby("Technology")["% of technology"].sum().round(6).eq(100).all()
+    assert set(sheet["Technology"]) == {"ADC", "Small molecule", "Peptide"}
+
+    many = df.copy()
+    many["technologies"] = [[f"T{i % 14}"] for i in range(len(many))]
+    wide, _ = build_cross_panels(many, FilterState())
+    assert wide.export_sheets["Technology x phase"]["Technology"].nunique() == 10
+
+
+def test_tech_x_phase_rows_carry_their_deal_count_and_segments_follow_pipeline_order():
+    panel, _ = build_cross_panels(_phased_frame(), FilterState())
+    labels = list(panel.figure.layout.yaxis.categoryarray)
+    assert all("(n=" in label for label in labels)
+    segment_order = [t.name for t in panel.figure.data]
+    assert segment_order == [p for p in ["Preclinical", "Phase 1", "Phase 1/2", "Phase 2", "Phase 3", "Unspecified"] if p in segment_order]
+
+
+def _heatmap_cells(panel) -> dict:
+    trace = panel.figure.data[0]
+    return {
+        (row, col): value
+        for row, values in zip(trace.y, trace.z, strict=True)
+        for col, value in zip(trace.x, values, strict=True)
+    }
+
+
+def test_upfront_heatmap_median_matches_a_manual_pandas_median():
+    df = _phased_frame(120)
+    _, panel = build_cross_panels(df, FilterState())
+    cells = _heatmap_cells(panel)
+    checked = 0
+    for (tech, year), value in cells.items():
+        if value is None:
+            continue
+        mask = df["technologies"].map(lambda ts, tech=tech: tech in ts) & (df["year"] == int(year))
+        assert value == df.loc[mask, "upfront_musd"].dropna().median()
+        checked += 1
+    assert checked > 0
+
+
+def test_upfront_heatmap_blanks_thin_cells_instead_of_showing_zero():
+    df = _phased_frame(120)
+    only_small = df["technologies"].map(lambda ts: ts == ["Small molecule"])
+    # leave Small molecule with a single disclosed upfront per year: below the 3-deal minimum
+    first_per_year = ~df[only_small].duplicated(subset=["year"])
+    df.loc[only_small & ~df.index.isin(df[only_small][first_per_year].index), "upfront_musd"] = None
+    df.loc[df[only_small].index, "upfront_musd"] = df.loc[df[only_small].index, "upfront_musd"].where(first_per_year)
+    _, panel = build_cross_panels(df, FilterState())
+    cells = _heatmap_cells(panel)
+    small = {k: v for k, v in cells.items() if k[0] == "Small molecule"}
+    assert small and all(v is None for v in small.values())
+    assert 0 not in cells.values()  # a 0 would mean None was imputed
+    hovers = [h for row in panel.figure.data[0].customdata for h in row]
+    assert any("Small molecule" in h and "too few disclosed deals" in h for h in hovers)
+
+
+def test_technology_with_no_disclosed_upfront_stays_as_a_blank_row():
+    df = _phased_frame(120)
+    df.loc[df["technologies"].map(lambda ts: "Peptide" in ts), "upfront_musd"] = None
+    _, panel = build_cross_panels(df, FilterState())
+    assert "Peptide" in list(panel.figure.data[0].y)
+    assert all(v is None for (tech, _), v in _heatmap_cells(panel).items() if tech == "Peptide")
+
+
+def test_upfront_heatmap_applies_the_mega_toggle_and_reports_upfront_coverage():
+    df = _phased_frame(120)
+    df.loc[0, ["is_mega_deal", "upfront_musd", "year"]] = [True, 90000.0, 2020]
+    df.at[0, "technologies"] = ["ADC"]
+    # FilterState excludes mega-deals by default, so state both cases explicitly
+    with_mega = build_cross_panels(df, FilterState(exclude_mega_deals=False))[1]
+    without = build_cross_panels(df, FilterState(exclude_mega_deals=True))[1]
+    assert with_mega.coverage.subject == "upfront"
+    assert with_mega.coverage.used == without.coverage.used + 1
+    assert _heatmap_cells(with_mega) != _heatmap_cells(without)
+
+
+def test_empty_and_degenerate_slices_render_a_note_not_a_bare_axis():
+    df = _phased_frame(30)
+    df["upfront_musd"] = None
+    for panel in build_cross_panels(df, FilterState()):
+        assert panel.figure is not None
+    heat = build_cross_panels(df, FilterState())[1]
+    assert any("disclosed" in a.text for a in heat.figure.layout.annotations)
+
+    empty = _deals_frame(0)
+    for panel in (*build_phase_panels(empty, FilterState()), *build_cross_panels(empty, FilterState())):
+        assert panel.finding
+        assert panel.figure.layout.annotations  # says why it is empty
+
+
+def test_undated_deals_only_still_builds_all_panels():
+    df = _phased_frame(20)
+    df["year"], df["period"] = None, None
+    keys = [p.key for p in build_chart_panels(df, FilterState())]
+    assert "phase_stage" in keys and "cross_tech_upfront" in keys
+
+
+def test_aggregate_tables_include_by_phase():
+    tables = build_aggregate_tables(_phased_frame(), FilterState())
+    assert list(tables["By phase"].columns) == ["Phase", "Stage", "Deal count", "% of deals"]
+    assert tables["By phase"]["Deal count"].sum() == 60
+
+
+def test_pdf_and_excel_build_with_the_new_panels_and_show_their_notes():
+    df = _phased_frame(40)
+    filters = FilterState()
+    fact_pack = build_fact_pack(df, df, filters)
+    panels = build_chart_panels(df, filters)
+    pdf = build_pdf_report(df, fact_pack, None, panels, [], filters, None, datetime(2026, 1, 1, tzinfo=UTC))
+    assert pdf.startswith(b"%PDF") and len(pdf) > 1000
+    excel = build_excel_report(
+        df, fact_pack, None, build_aggregate_tables(df, filters), [], filters, None,
+        datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    assert "By phase" in openpyxl.load_workbook(io.BytesIO(excel)).sheetnames

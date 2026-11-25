@@ -127,3 +127,120 @@ def concentration_finding(agg: Aggregate, noun: str, top: int = 3) -> str:
     ranked = frame.sort_values("value", ascending=False).head(top)
     share = ranked["value"].sum() / total * 100
     return f"The top {len(ranked)} {noun} account for {share:.0f}% of the total."
+
+
+def stage_split_finding(agg: Aggregate, stage_ranges: dict[str, str], unspecified: str) -> str:
+    """`agg` = deal count per stage (e.g. "Early stage"/"Late stage"/"Unspecified").
+    `stage_ranges` maps a stage to its phase range for the sentence ("Discovery–Phase 1/2").
+    Names the split, not the biggest single phase -- "Preclinical leads" would be the
+    same always-true headline the client asked to remove from Where & What.
+    """
+    frame = agg.frame
+    total = frame["value"].sum() if not frame.empty else 0
+    if not total:
+        return "No deals with a phase in this selection."
+
+    group_col = group_column(agg)
+    shares = frame.groupby(group_col)["value"].sum() / total * 100
+    parts = []
+    for stage, phase_range in stage_ranges.items():
+        share = float(shares.get(stage, 0.0))
+        label = f"{stage.lower()} ({phase_range})" if phase_range and not parts else stage.lower()
+        parts.append(f"{share:.0f}% {label}")
+    if not parts:
+        return "No stage groups are configured."
+    sentence = f"{parts[0]}" + (f", {', '.join(parts[1:])}" if len(parts) > 1 else "")
+    unspecified_share = float(shares.get(unspecified, 0.0))
+    if unspecified_share >= 0.5:
+        sentence += f"; {unspecified_share:.0f}% have no phase recorded"
+    return sentence[0].upper() + sentence[1:] + "."
+
+
+def share_shift_finding(
+    agg: Aggregate,
+    within: str,
+    category: str,
+    counts: Aggregate | None = None,
+    min_deals: int = 1,
+) -> str:
+    """`agg` is a `share()` result grouped by category and `within` (e.g. year).
+    Tracks one named `category` (e.g. "Early stage") from the first to the last period.
+    With `counts` (the deal counts behind `agg`), periods with fewer than `min_deals`
+    deals are skipped -- "100% in 2010" off a single deal is not a trend.
+    """
+    frame = agg.frame
+    if frame.empty:
+        return "Not enough dated deals to show a trend."
+
+    group_col = group_column(agg, within)
+    periods = sorted(frame[within].unique())
+    if counts is not None and min_deals > 1:
+        per_period = counts.frame.groupby(within)["value"].sum()
+        periods = [p for p in periods if per_period.get(p, 0) >= min_deals]
+        if not periods:
+            return f"Too few dated deals per period to show a {category.lower()} trend."
+    tracked = frame[frame[group_col] == category].set_index(within)["value"]
+
+    def share_in(period) -> float:
+        return float(tracked.get(period, 0.0))
+
+    last = periods[-1]
+    if len(periods) < 2:
+        return f"{category} is {share_in(last):.0f}% of deals in {_label(last)}."
+
+    first = periods[0]
+    start, end = share_in(first), share_in(last)
+    if round(end) > round(start):
+        direction = "rose"
+    elif round(end) < round(start):
+        direction = "fell"
+    else:
+        return f"{category} held at {end:.0f}% of deals between {_label(first)} and {_label(last)}."
+    return (
+        f"{category} {direction} from {start:.0f}% of deals in {_label(first)} "
+        f"to {end:.0f}% in {_label(last)}."
+    )
+
+
+def extremes_finding(agg: Aggregate, measure: str) -> str:
+    """`agg` = one percentage per category (e.g. early-stage share per technology).
+    `measure` names it in the sentence, e.g. "early-stage". Highest and lowest."""
+    frame = agg.frame
+    if frame.empty:
+        return "Not enough deals to compare in this selection."
+
+    group_col = group_column(agg)
+    ranked = frame.sort_values("value", ascending=False)
+    top = ranked.iloc[0]
+    if len(ranked) == 1:
+        return f"{_label(top[group_col])}: {top['value']:.0f}% of its deals are {measure}."
+    bottom = ranked.iloc[-1]
+    return (
+        f"Highest {measure} share: {_label(top[group_col])} ({top['value']:.0f}% of its deals); "
+        f"lowest: {_label(bottom[group_col])} ({bottom['value']:.0f}%)."
+    )
+
+
+def peak_cell_finding(values: Aggregate, counts: Aggregate, label: str, min_n: int) -> str:
+    """Highest money cell in a category x period grid, counting only cells with at
+    least `min_n` disclosed deals (the same rule the heatmap uses to blank cells).
+    `label` names the measure, e.g. "median upfront".
+    """
+    if values.frame.empty:
+        return f"No disclosed {label} in this selection."
+
+    keys = [c for c in values.frame.columns if c != "value"]
+    merged = values.frame.merge(
+        counts.frame.rename(columns={"value": "n"}), on=keys, how="left"
+    )
+    reliable = merged[merged["n"].fillna(0) >= min_n]
+    if reliable.empty:
+        return f"Too few disclosed deals to compare {label} in this selection."
+
+    top = reliable.loc[reliable["value"].idxmax()]
+    category, period = top[keys[0]], top[keys[1]] if len(keys) > 1 else None
+    where = f" in {_label(period)}" if period is not None else ""
+    return (
+        f"Highest {label}: {_label(category)}{where} "
+        f"(${top['value']:,.0f}M, n={int(top['n'])})."
+    )

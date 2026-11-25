@@ -12,11 +12,14 @@ import streamlit as st
 
 from components import states
 from components.money_selector import render_money_selector
+from components.phase_view import BY_PHASE, render_phase_view_toggle
 from lib.filters import FilterState, apply_filters
 from lib.money import MoneyMetric
 from lib.report_data import (
     ChartPanel,
+    build_cross_panels,
     build_landscape_panels,
+    build_phase_panels,
     build_players_panels,
     build_trending_panels,
 )
@@ -29,6 +32,10 @@ def _render_panel(panel: ChartPanel) -> None:
     with export_col:
         states.download_button(panel.export_sheets, panel.export_filename, panel.key)
     states.plot(panel.figure, key=panel.key)
+    if panel.coverage is not None:
+        states.coverage_caption(panel.coverage)
+    if panel.note:
+        st.caption(panel.note)
 
 
 def _render_trending_section(df: pd.DataFrame, filters: FilterState, money: MoneyMetric) -> None:
@@ -39,22 +46,38 @@ def _render_trending_section(df: pd.DataFrame, filters: FilterState, money: Mone
     trend_panel, mix_panel = build_trending_panels(df, filters, money)
     with left:
         _render_panel(trend_panel)
-        states.coverage_caption(trend_panel.coverage)
     with right:
         _render_panel(mix_panel)
 
 
 def _render_landscape_section(df: pd.DataFrame, filters: FilterState, money: MoneyMetric) -> None:
     st.subheader(":material/explore: Where & what?")
-    st.caption("Technologies, and where deals are happening.")
-    tech_col, geo_col = st.columns(2)
+    st.caption("Technologies, development phases, and where deals are happening.")
+    tech_col, phase_col, geo_col = st.columns(3)
 
     tech_panel, geo_panel = build_landscape_panels(df, filters, money)
+    by_phase_panel, early_late_panel = build_phase_panels(df, filters)
     with tech_col:
         _render_panel(tech_panel)
-        states.coverage_caption(tech_panel.coverage)
+    with phase_col:
+        view = render_phase_view_toggle()
+        _render_panel(by_phase_panel if view == BY_PHASE else early_late_panel)
     with geo_col:
         _render_panel(geo_panel)
+
+
+def _render_cross_section(df: pd.DataFrame, filters: FilterState) -> None:
+    st.subheader(":material/grid_view: Cross views")
+    st.caption(
+        "Two dimensions at once: what each technology's deals look like by phase, and how "
+        "upfronts have moved over time. The sidebar filters narrow both."
+    )
+    tech_phase_panel, tech_upfront_panel = build_cross_panels(df, filters)
+    phase_tab, upfront_tab = st.tabs(["Technology × phase", "Upfront by technology & year"])
+    with phase_tab:
+        _render_panel(tech_phase_panel)
+    with upfront_tab:
+        _render_panel(tech_upfront_panel)
 
 
 def _render_players_subsection(df: pd.DataFrame, label: str, key_prefix: str) -> None:
@@ -119,6 +142,7 @@ def render_sections(df: pd.DataFrame, filters: FilterState) -> None:
     states.safe_render(
         "Market landscape", _render_landscape_section, scoped_df, scoped_filters, money
     )
+    states.safe_render("Cross views", _render_cross_section, scoped_df, scoped_filters)
     states.safe_render("Active players", _render_players_section, scoped_df)
 
 

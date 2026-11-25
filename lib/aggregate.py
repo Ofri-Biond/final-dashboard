@@ -114,6 +114,27 @@ def aggregate(
     return Aggregate(frame=grouped, coverage=Coverage(used=used, total=total, undated=undated))
 
 
+def disclosed_counts(
+    df: pd.DataFrame,
+    by: str,
+    value_col: str,
+    year_col: str | None = None,
+    exclude_mega: bool = False,
+) -> Aggregate:
+    """How many deals stand behind each cell of the matching money `aggregate` --
+    the same rows it measures (mega toggle applied, undisclosed dropped), counted.
+    Lets a chart say "n=7 disclosed deals" or blank a cell with too few.
+    """
+    working = explode(df, by) if by in _LIST_COLUMNS else df
+    total = len(working)
+    undated = int(df["year"].isna().sum()) if "year" in df.columns else 0
+    group_cols = [by] + ([year_col] if year_col else [])
+
+    money = _measurable(working, value_col, exclude_mega)
+    grouped = money.groupby(group_cols).size().reset_index(name="value")
+    return Aggregate(frame=grouped, coverage=Coverage(used=len(money), total=total, undated=undated))
+
+
 def summarize(
     df: pd.DataFrame,
     measure: Measure = "count",

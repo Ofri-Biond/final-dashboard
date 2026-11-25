@@ -169,3 +169,99 @@ def test_money_panels_have_no_note_when_values_exist():
     values = _agg(pd.DataFrame({"technologies": ["ADC"], "value": [100.0]}))
     fig = charts.paired_ranked_bars(counts, values)
     assert "No disclosed values in this view" not in [a.text for a in fig.layout.annotations]
+
+
+# ---------------------------------------------------------------------------
+# Phase view and cross views
+# ---------------------------------------------------------------------------
+
+_STAGE_OF = {"Preclinical": "Early stage", "Phase 1": "Early stage", "Phase 3": "Late stage"}
+_STAGE_PALETTE = {"Early stage": "#2E86A0", "Late stage": "#B5CC18", "Unspecified": "#C9D3D8"}
+_STAGE_ORDER = ["Early stage", "Late stage", "Unspecified"]
+
+
+def test_phase_bars_follow_pipeline_order_and_color_by_stage():
+    frame = pd.DataFrame({"phase": ["Phase 3", "Preclinical", "Phase 1"], "value": [5, 20, 10]})
+    fig = charts.phase_bars(
+        _agg(frame), ["Preclinical", "Phase 1", "Phase 3"], _STAGE_OF, _STAGE_ORDER, _STAGE_PALETTE
+    )
+    assert list(fig.layout.yaxis.categoryarray)[::-1] == ["Preclinical", "Phase 1", "Phase 3"]
+    by_stage = {t.name: t.marker.color for t in fig.data}
+    assert by_stage == {"Early stage": "#2E86A0", "Late stage": "#B5CC18"}
+    assert [t.name for t in fig.data] == ["Early stage", "Late stage"]  # legend order = stage order
+
+
+def test_phase_bars_say_so_when_there_is_nothing_to_draw():
+    fig = charts.phase_bars(
+        _agg(pd.DataFrame({"phase": [], "value": []})), ["Phase 1"], {}, _STAGE_ORDER, _STAGE_PALETTE
+    )
+    assert fig.layout.annotations[0].text and not fig.data
+
+
+def test_stacked_share_honours_order_and_colors_but_defaults_are_unchanged():
+    frame = pd.DataFrame({"stage": ["Late", "Early"], "year": [2024, 2024], "value": [40.0, 60.0]})
+    plain = charts.stacked_share(_agg(frame), x="year", color="stage")
+    assert [t.name for t in plain.data] == ["Late", "Early"]
+    styled = charts.stacked_share(
+        _agg(frame), x="year", color="stage", order=["Early", "Late"], colors={"Early": "#111111"}
+    )
+    assert [t.name for t in styled.data] == ["Early", "Late"]
+    assert styled.data[0].marker.color == "#111111"
+    assert tuple(styled.layout.yaxis.range) == (0, 100)
+
+
+def test_stacked_share_empty_input_draws_a_note():
+    fig = charts.stacked_share(_agg(pd.DataFrame({"stage": [], "year": [], "value": []})), "year", "stage")
+    assert fig.layout.annotations and not fig.data
+
+
+def test_share_bars_label_rows_with_deal_counts_and_keep_unlisted_segments():
+    shares = _agg(pd.DataFrame({
+        "technologies": ["ADC", "ADC", "Peptide"], "phase": ["Phase 1", "Phase 2", "Phase 1"],
+        "value": [75.0, 25.0, 100.0],
+    }))
+    counts = _agg(pd.DataFrame({
+        "technologies": ["ADC", "ADC", "Peptide"], "phase": ["Phase 1", "Phase 2", "Phase 1"],
+        "value": [30, 10, 5],
+    }))
+    fig = charts.share_bars(shares, counts, "technologies", "phase", ["ADC", "Peptide"], ["Phase 1"], {})
+    assert list(fig.layout.yaxis.categoryarray)[::-1] == ["ADC (n=40)", "Peptide (n=5)"]
+    assert [t.name for t in fig.data] == ["Phase 1", "Phase 2"]  # unlisted Phase 2 still drawn
+
+
+def _heat_inputs(n_values: int = 3):
+    values = _agg(pd.DataFrame({"tech": ["ADC", "ADC", "Peptide"], "year": [2023, 2024, 2024],
+                                "value": [50.0, 80.0, 20.0]}))
+    counts = _agg(pd.DataFrame({"tech": ["ADC", "ADC", "Peptide"], "year": [2023, 2024, 2024],
+                                "value": [n_values, 7, 2]}))
+    return values, counts
+
+
+def test_money_heatmap_blanks_cells_below_the_minimum_and_never_zero_fills():
+    values, counts = _heat_inputs()
+    fig = charts.money_heatmap(values, counts, "tech", "year", ["ADC", "Peptide"], "median upfront")
+    trace = fig.data[0]
+    assert list(trace.y) == ["ADC", "Peptide"] and list(trace.x) == ["2023", "2024"]
+    assert list(trace.z[0]) == [50.0, 80.0]
+    assert list(trace.z[1]) == [None, None]  # Peptide 2024 has n=2; 2023 has no data at all
+    assert "too few disclosed deals (n=2)" in trace.customdata[1][1]
+    assert "$80M median upfront, n=7 disclosed deals" in trace.customdata[0][1]
+
+
+def test_money_heatmap_colorbar_spells_out_millions_and_drops_unreliable_periods():
+    values, counts = _heat_inputs()
+    counts.frame.loc[0, "value"] = 1  # 2023 is now thin for every technology
+    fig = charts.money_heatmap(values, counts, "tech", "year", ["ADC", "Peptide"], "median upfront")
+    assert list(fig.data[0].x) == ["2024"]
+    bar = fig.data[0].colorbar
+    assert (bar.tickprefix, bar.ticksuffix, bar.tickformat) == ("$", "M", ",.0f")
+
+
+def test_money_heatmap_empty_states_explain_themselves():
+    empty = _agg(pd.DataFrame({"tech": [], "year": [], "value": []}))
+    fig = charts.money_heatmap(empty, empty, "tech", "year", [], "median upfront")
+    assert "No disclosed median upfront" in fig.layout.annotations[0].text
+    values, counts = _heat_inputs()
+    counts.frame["value"] = 1
+    thin = charts.money_heatmap(values, counts, "tech", "year", ["ADC"], "median upfront")
+    assert "Too few" in thin.layout.annotations[0].text

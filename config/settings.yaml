@@ -2,3 +2,9 @@
 airtable_table_id: tbl5kxt5HulDH17S9  # "Imported table copy" -- 673 rows / 38 fields, matches the PRD's target table
 airtable_extras_table_id: tblbptm8PFYJvBtQC  # "Extras" -- news intelligence table for the AI brief
 cache_dir: data/cache
+# Development-stage buckets for the "Early vs late" phase view and the cross views.
+# Phases must be names from lib.models.PHASE_ORDER; any phase not listed (and
+# "Unspecified") is shown as its own "Unspecified" bucket. Order = display order.
+stage_groups:
+  Early stage: [Discovery, Preclinical, IND, Phase 1, Phase 1/2]
+  Late stage: [Phase 2, Phase 2/3, Phase 3, Submitted, Approved, Marketed]
