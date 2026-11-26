@@ -3,6 +3,13 @@ precomputed in pure Python. No Streamlit, no `anthropic` import here -- this
 module only produces a JSON-serializable dict (build_fact_pack) and its plain-
 English fallback rendering (snapshot_lines).
 
+With a comparison active (lib.compare: years or custom periods side by side) the
+pack describes the compared deals only and adds a `comparison` section with the same
+numbers per group, so the brief talks about the same view as the KPI rows and charts.
+"current"/"prior" then mean the latest and the earliest compared group instead of two
+trailing-12-month windows. Without a comparison the pack is exactly what it always was
+(same keys, same cache key).
+
 Two different "prior period" concepts are used, and both are labelled in the
 pack so they can't be confused:
 
@@ -21,7 +28,8 @@ from datetime import timedelta
 
 import pandas as pd
 
-from lib.aggregate import aggregate, explode, summarize, top_n
+from lib.aggregate import aggregate, explode, share, summarize, top_n
+from lib.compare import GROUP_COLUMN, CompareSpec, GroupedDeals, assign_compare_group
 from lib.filters import (
     FilterState,
     apply_filters,
@@ -31,6 +39,7 @@ from lib.filters import (
     selected_years,
 )
 from lib.models import PHASE_ORDER
+from lib.stages import UNSPECIFIED_STAGE, add_stage_column, load_stage_groups
 
 FACT_PACK_VERSION = 1
 
@@ -560,50 +569,266 @@ def _caveats(pack_snapshot: dict, filters: FilterState, windows_available: bool)
     return caveats
 
 
+# ---------------------------------------------------------------------------
+# Comparison (lib.compare): the same numbers per compared year / period
+# ---------------------------------------------------------------------------
+
+_STAGE_COL = "stage"
+
+
+def _change_pct(first: float | None, last: float | None) -> float | None:
+    if first is None or last is None or not first:
+        return None
+    return round((last - first) / first * 100, 1)
+
+
+def _share_table(frame: pd.DataFrame, column: str, groups: list[str]) -> dict[str, dict]:
+    """{category: {group: (deal count, % of that group)}} for one dimension. The %
+    is of the group's own rows (post-explode for list columns), as in the charts."""
+    counts = aggregate(frame, by=column, measure="count", year_col=GROUP_COLUMN)
+    pct = share(counts, within=GROUP_COLUMN)
+    merged = counts.frame.merge(pct.frame, on=[column, GROUP_COLUMN], suffixes=("_n", "_pct"))
+    table: dict[str, dict] = {}
+    for _, row in merged.iterrows():
+        table.setdefault(str(row[column]), {})[row[GROUP_COLUMN]] = (
+            int(row["value_n"]), float(row["value_pct"]),
+        )
+    for cells in table.values():
+        for group in groups:
+            cells.setdefault(group, (0, 0.0))
+    return table
+
+
+def _top_categories(table: dict[str, dict], exclude: tuple[str, ...] = ()) -> list[str]:
+    totals = [(-sum(n for n, _ in cells.values()), name) for name, cells in table.items()]
+    return [name for _, name in sorted(totals) if name not in exclude][:_TOP_N]
+
+
+def _group_rows(table: dict[str, dict], names: list[str], group: str) -> list[dict]:
+    return [
+        {"name": name, "deal_count": table[name][group][0], "share_pct": table[name][group][1]}
+        for name in names
+    ]
+
+
+def _share_changes(table: dict[str, dict], first: str, last: str) -> list[dict]:
+    """Biggest share moves between the first and the last group, in percentage
+    points, over categories with enough deals to mean something."""
+    moves = []
+    for name, cells in table.items():
+        (first_n, first_pct), (last_n, last_pct) = cells[first], cells[last]
+        if first_n + last_n < _MIN_SHARE_SHIFT_DEALS:
+            continue
+        moves.append({
+            "name": name, "from_share_pct": first_pct, "to_share_pct": last_pct,
+            "change_pp": round(last_pct - first_pct, 1),
+        })
+    moves.sort(key=lambda m: (-abs(m["change_pp"]), m["name"]))
+    return moves[:_TOP_N]
+
+
+def _comparison(grouped: GroupedDeals, compare: CompareSpec, filters: FilterState) -> dict:
+    frame, groups = grouped.frame, list(grouped.groups)
+    spans = compare.spans
+    stages = load_stage_groups()
+    staged = add_stage_column(frame, stages, _STAGE_COL)
+
+    tech = _share_table(frame, "technologies", groups)
+    geo = _share_table(frame, "based_at", groups)
+    stage = _share_table(staged, _STAGE_COL, groups)
+    top_tech = _top_categories(tech)
+    top_geo = _top_categories(geo, exclude=("Unknown",))
+
+    rows = []
+    for group in groups:
+        part = frame[frame[GROUP_COLUMN] == group]
+        collaborators = explode(part, "collaborators")["collaborators"].value_counts()
+        first_year, last_year = spans[group]
+        rows.append({
+            "name": group,
+            "from_year": first_year,
+            "to_year": last_year,
+            "years_covered": last_year - first_year + 1,
+            **_kpi_values(part, filters),
+            "deals_with_disclosed_total": int(part["has_disclosed_total"].sum()),
+            "deals_with_disclosed_upfront": int(part["has_disclosed_upfront"].sum()),
+            "stage_share_pct": {
+                label: stage.get(label, {}).get(group, (0, 0.0))[1]
+                for label in stages.labels
+                if label != UNSPECIFIED_STAGE or stage.get(label, {}).get(group, (0, 0.0))[0]
+            },
+            "top_technologies": _group_rows(tech, top_tech, group),
+            "top_geographies": _group_rows(geo, top_geo, group),
+            "top_collaborators": [
+                {"name": name, "deal_count": count} for name, count in _ranked(collaborators, 1, _TOP_N)
+            ],
+        })
+
+    result: dict = {
+        "unit": compare.unit,
+        "note": (
+            "share_pct is each group's own share (technology shares count a deal once per "
+            "technology it lists). Groups are listed earliest first."
+        ),
+        "groups": rows,
+        "deals_left_out": {"undated": grouped.undated, "outside_the_groups": grouped.outside},
+        "groups_without_deals": list(grouped.empty_groups),
+    }
+    if len(rows) >= 2:
+        first, last = rows[0], rows[-1]
+        early = stages.labels[0]
+        result["first_vs_last"] = {
+            "from": first["name"],
+            "to": last["name"],
+            "kpi_change_pct": {
+                key: _change_pct(first[key], last[key]) for key, _, _ in _KPI_FIELDS
+            },
+            "early_stage_share_change_pp": round(
+                last["stage_share_pct"].get(early, 0.0) - first["stage_share_pct"].get(early, 0.0), 1
+            ),
+            "technology_share_changes": _share_changes(tech, first["name"], last["name"]),
+            "geography_share_changes": _share_changes(
+                {k: v for k, v in geo.items() if k != "Unknown"}, first["name"], last["name"]
+            ),
+        }
+    return result
+
+
+def _compare_windows(grouped: GroupedDeals, compare: CompareSpec):
+    """The detectors' (windows, current, prior, historical) with the compared groups
+    in place of trailing-12-month windows: current = the latest group, prior = the
+    earliest, historical = every group before the latest. None with under 2 groups."""
+    groups = list(grouped.groups)
+    if len(groups) < 2:
+        return None
+    frame = grouped.frame
+    first, last = groups[0], groups[-1]
+    current_df = frame[frame[GROUP_COLUMN] == last]
+    prior_df = frame[frame[GROUP_COLUMN] == first]
+    historical_df = frame[frame[GROUP_COLUMN] != last]
+
+    def window(name: str, part: pd.DataFrame) -> dict:
+        first_year, last_year = compare.spans[name]
+        return {"group": name, "from_year": first_year, "to_year": last_year, "deal_count": len(part)}
+
+    windows = {
+        "basis": "compared groups: current = the latest group, prior = the earliest",
+        "current": window(last, current_df),
+        "prior": window(first, prior_df),
+    }
+    return windows, current_df, prior_df, historical_df
+
+
+def _compare_caveats(grouped: GroupedDeals, compare: CompareSpec) -> list[str]:
+    caveats = []
+    left_out = grouped.undated + grouped.outside
+    if left_out:
+        caveats.append(
+            f"{left_out} deals matching the filters are not in any compared {compare.unit} "
+            f"({grouped.undated} have no date) and are left out of every figure here."
+        )
+    lengths = {end - start + 1 for name, (start, end) in compare.spans.items() if name in grouped.groups}
+    if len(lengths) > 1:
+        caveats.append(
+            "The compared periods cover different numbers of years, so compare shares and "
+            "medians between them rather than raw deal counts or total values."
+        )
+    if grouped.empty_groups:
+        caveats.append(f"No deals with the current filters in: {', '.join(grouped.empty_groups)}.")
+    return caveats
+
+
 def build_fact_pack(
     df_filtered: pd.DataFrame,
     df_all: pd.DataFrame,
     filters: FilterState,
+    compare: CompareSpec | None = None,
 ) -> dict:
     """The complete, JSON-serializable fact pack for the current filtered view.
     Every number the AI Market Brief may cite lives here -- lib.brief validates
     every figure in the model's output against exactly this structure.
+
+    With an active `compare` the pack covers the compared deals and gains `comparison`
+    (see the module docstring); otherwise it is unchanged, key for key.
     """
+    comparing = compare is not None and compare.active
+    grouped = assign_compare_group(df_filtered, compare) if comparing else None
+    view_df = grouped.frame if comparing else df_filtered
     year_range = data_year_range(df_all)
 
-    windows_result = _date_windows(df_all, filters)
+    windows_result = _compare_windows(grouped, compare) if comparing else _date_windows(df_all, filters)
     if windows_result is None:
         periods = None
         candidate_misses: list[dict] = []
     else:
         windows, current_df, prior_df, historical_df = windows_result
         periods = windows
-        candidate_misses = _candidate_misses(df_filtered, current_df, prior_df, historical_df)
+        candidate_misses = _candidate_misses(view_df, current_df, prior_df, historical_df)
 
-    snapshot = _snapshot(df_filtered, filters)
+    snapshot = _snapshot(view_df, filters)
 
-    trends = {"by_year": _by_year(df_filtered, filters)}
+    trends = {"by_year": _by_year(view_df, filters)}
     if windows_result is not None:
         trends["top_technologies_by_count"] = _top_technologies_by_count(current_df, prior_df)
         trends["top_technologies_by_value"] = _top_technologies_by_value(current_df, prior_df, filters)
         trends["top_collaborators"] = _top_collaborators(current_df, prior_df)
 
+    view = {
+        "filters": describe(filters),
+        "exclude_mega_deals": filters.exclude_mega_deals,
+        "mega_deal_threshold_musd": 10_000,
+        "data_year_range": list(year_range),
+    }
+    caveats = _caveats(snapshot, filters, windows_result is not None or comparing)
+    if comparing:
+        view["comparing"] = list(grouped.groups)
+        kpis = {
+            "current": _kpi_values(view_df, filters),
+            "prior": None,
+            "prior_period_years": None,
+            "prior_period_absent_reason": (
+                "a comparison is active: 'current' covers all compared deals together; "
+                "the per-group figures are in comparison.groups"
+            ),
+        }
+        caveats += _compare_caveats(grouped, compare)
+    else:
+        kpis = _kpis(df_filtered, df_all, filters, year_range)
+
     pack = {
         "version": FACT_PACK_VERSION,
-        "view": {
-            "filters": describe(filters),
-            "exclude_mega_deals": filters.exclude_mega_deals,
-            "mega_deal_threshold_musd": 10_000,
-            "data_year_range": list(year_range),
-        },
-        "kpis": _kpis(df_filtered, df_all, filters, year_range),
+        "view": view,
+        "kpis": kpis,
         "periods": periods,
         "snapshot": snapshot,
         "trends": trends,
         "candidate_misses": candidate_misses,
-        "caveats": _caveats(snapshot, filters, windows_result is not None),
+        "caveats": caveats,
     }
+    if comparing:
+        pack["comparison"] = _comparison(grouped, compare, filters)
     return _jsonify(pack)
+
+
+def _money_text(value) -> str:
+    return "not disclosed" if value is None else f"${value:,.0f}M"
+
+
+def comparison_lines(fact_pack: dict) -> list[str]:
+    """One plain-English line per compared group (empty without a comparison) -- for
+    the AI-unavailable fallback and the report's KPI block."""
+    comparison = fact_pack.get("comparison")
+    if not comparison:
+        return []
+    return [
+        (
+            f"{group['name']}: {group['deal_count']:,.0f} deals · total disclosed value "
+            f"{_money_text(group['disclosed_total_value_musd'])} · median deal size "
+            f"{_money_text(group['median_total_musd'])} · median upfront "
+            f"{_money_text(group['median_upfront_musd'])}."
+        )
+        for group in comparison["groups"]
+    ]
 
 
 def snapshot_lines(fact_pack: dict) -> list[str]:
@@ -612,9 +837,7 @@ def snapshot_lines(fact_pack: dict) -> list[str]:
     already use ("$1,234M" / "not disclosed").
     """
     snapshot = fact_pack["snapshot"]
-
-    def money(value):
-        return "not disclosed" if value is None else f"${value:,.0f}M"
+    money = _money_text
 
     lines = [
         (
@@ -630,5 +853,6 @@ def snapshot_lines(fact_pack: dict) -> list[str]:
             f"({snapshot['deals_with_zero_upfront']:,} of those disclosed as $0M)."
         ),
     ]
+    lines.extend(comparison_lines(fact_pack))
     lines.extend(fact_pack["caveats"])
     return lines

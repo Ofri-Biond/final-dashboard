@@ -180,3 +180,59 @@ def test_peak_cell_finding_only_counts_cells_with_enough_disclosed_deals():
     assert "Too few" in peak_cell_finding(values, sparse, "median upfront", min_n=3)
     empty = _agg(pd.DataFrame({"technologies": [], "year": [], "value": []}))
     assert "No disclosed" in peak_cell_finding(empty, empty, "median upfront", min_n=3)
+
+
+# --- compare mode ------------------------------------------------------------
+
+
+def _by_group(rows: list[tuple[str, str, float]]) -> Aggregate:
+    return _agg(pd.DataFrame(rows, columns=["tech", "grp", "value"]))
+
+
+def test_group_change_finding_names_biggest_riser_and_faller_first_to_last_group():
+    from lib.findings import group_change_finding
+
+    agg = _by_group([
+        ("ADC", "2025", 12), ("ADC", "2026", 18), ("SM", "2025", 9), ("SM", "2026", 4),
+        ("PEP", "2025", 5), ("PEP", "2026", 6),
+    ])
+    text = group_change_finding(agg, "grp", ["2025", "2026"], "deals")
+    assert text == "From 2025 to 2026, ADC rose the most (12 → 18 deals); SM fell the most (9 → 4 deals)."
+
+
+def test_group_change_finding_uses_group_order_not_alphabetical_and_formats_percent():
+    from lib.findings import group_change_finding
+
+    agg = _by_group([("ADC", "Zeta", 20.0), ("ADC", "Alpha", 35.0), ("SM", "Zeta", 80.0), ("SM", "Alpha", 65.0)])
+    text = group_change_finding(agg, "grp", ["Zeta", "Alpha"], "deals", as_percent=True)
+    assert text.startswith("From Zeta to Alpha,") and "20% → 35%" in text and "80% → 65%" in text
+
+
+def test_group_change_finding_skips_categories_below_the_minimum():
+    from lib.findings import group_change_finding
+
+    agg = _by_group([("ADC", "a", 1), ("ADC", "b", 3), ("SM", "a", 10), ("SM", "b", 11)])
+    text = group_change_finding(agg, "grp", ["a", "b"], "deals", min_total=5)
+    assert "ADC" not in text and "SM" in text
+    only_thin = group_change_finding(_by_group([("ADC", "a", 1), ("ADC", "b", 2)]), "grp", ["a", "b"], "deals", min_total=5)
+    assert "Too few" in only_thin
+
+
+def test_group_change_finding_with_one_group_or_no_change_still_reads_well():
+    from lib.findings import group_change_finding
+
+    one = group_change_finding(_by_group([("ADC", "a", 4), ("SM", "a", 2)]), "grp", ["a"], "deals")
+    assert one.startswith("ADC leads with 4 deals")
+    flat = group_change_finding(_by_group([("ADC", "a", 4), ("ADC", "b", 4)]), "grp", ["a", "b"], "deals")
+    assert flat == "No category changed between a and b."
+    assert group_change_finding(_by_group([]), "grp", ["a"], "deals") == "No deals in this selection."
+
+
+def test_share_shift_finding_reads_periods_in_the_given_order():
+    from lib.findings import share_shift_finding
+
+    frame = pd.DataFrame({
+        "stage": ["Early", "Early"], "grp": ["Zeta", "Alpha"], "value": [30.0, 50.0],
+    })
+    text = share_shift_finding(_agg(frame), within="grp", category="Early", order=["Zeta", "Alpha"])
+    assert text == "Early rose from 30% of deals in Zeta to 50% in Alpha."

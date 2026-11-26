@@ -121,6 +121,19 @@ def phase_colors(
     return colors
 
 
+def group_colors(groups: list[str]) -> dict[str, str]:
+    """Compare-mode group -> color: an ordered one-hue ramp of the active palette's lead
+    color, oldest group lightest, newest full strength. The groups are ordered (time),
+    so lightness -- not a new hue per group -- carries the order. One group gets the
+    full color."""
+    base = primary_color()
+    steps = len(groups)
+    return {
+        group: tint(base, 0.6 * (steps - 1 - i) / (steps - 1) if steps > 1 else 0.0)
+        for i, group in enumerate(groups)
+    }
+
+
 def primary_color() -> str:
     """The active palette's lead color, for single-hue scales (e.g. the activity
     heatmap) that should track the user's palette choice rather than a fixed color.

@@ -27,7 +27,7 @@ from lib.data import (
     sync_extras_now,
     sync_now,
 )
-from lib.filters import FilterState, apply_filters, sync_periods_to_years
+from lib.filters import FilterState, apply_filters
 from lib.models import PHASE_ORDER
 
 logger = logging.getLogger(__name__)
@@ -52,11 +52,6 @@ def _unique_options(df: pd.DataFrame, column: str) -> list:
 
 
 @_safe_options
-def _year_options(df: pd.DataFrame) -> list[int]:
-    return sorted(int(y) for y in df["year"].dropna().unique())
-
-
-@_safe_options
 def _list_options(df: pd.DataFrame, column: str) -> list[str]:
     return sorted(df[column].explode().dropna().unique().tolist())
 
@@ -76,39 +71,13 @@ def _phase_options(df: pd.DataFrame) -> list[str]:
     return [phase for phase in PHASE_ORDER if phase in present]
 
 
-@_safe_options
-def _period_options(df: pd.DataFrame, years: list[int]) -> list[str]:
-    """Quarters ("2026-Q1") present in the data, newest first, limited to the selected
-    years when any. Already-selected periods stay offered so narrowing the years
-    never invalidates a live selection."""
-    in_scope = df if not years else df[df["year"].isin(years)]
-    options = set(in_scope["period"].dropna().unique())
-    options.update(st.session_state.get("periods", []))
-    return sorted(options, reverse=True)
-
-
-def _on_years_change(available_periods: list[str]) -> None:
-    st.session_state["periods"] = list(sync_periods_to_years(
-        st.session_state.get("years", []), st.session_state.get("periods", []), available_periods,
-    ))
-
-
 def render_sidebar(df: pd.DataFrame) -> FilterState:
-    year_options = _year_options(df)
-
     with st.sidebar:
         st.header(":material/filter_alt: Filters")
 
-        years = st.multiselect(
-            "Year", options=year_options, key="years", bind="query-params",
-            on_change=_on_years_change, args=(_unique_options(df, "period"),),
-        )
-        periods = st.multiselect(
-            "Quarter", options=_period_options(df, years), key="periods", bind="query-params",
-            help="Pick specific quarters of specific years -- e.g. 2026-Q1 and 2025-Q3.",
-        )
-        if years or periods:
-            st.caption(":material/info: Deals with no date are left out while a year or quarter is selected.")
+        # No Year/Quarter filter here: every time choice lives in the period card at the
+        # top of the page (components/compare_control.py), which adds the quarters to
+        # the FilterState returned from here.
         technologies = st.multiselect(
             "Technology category", options=_category_options(df, "technologies", "technology"),
             key="technologies", bind="query-params",
@@ -127,12 +96,12 @@ def render_sidebar(df: pd.DataFrame) -> FilterState:
         )
 
         # Phase/geography/indication options narrow to what's still reachable once
-        # year + quarter + technology + deal type (category or sub-category) are picked (dependent options).
+        # quarter + technology + deal type (category or sub-category) are picked (dependent options).
         try:
             scoped = apply_filters(
                 df,
                 FilterState(
-                    years=tuple(years), periods=tuple(periods),
+                    periods=tuple(st.session_state.get("periods", [])),
                     technologies=tuple(technologies), technologies_raw=tuple(technologies_raw),
                     deal_types=tuple(deal_types), deal_types_raw=tuple(deal_types_raw),
                 ),
@@ -157,8 +126,6 @@ def render_sidebar(df: pd.DataFrame) -> FilterState:
         )
 
         filters = FilterState(
-            years=tuple(years),
-            periods=tuple(periods),
             technologies=tuple(technologies),
             technologies_raw=tuple(technologies_raw),
             deal_types=tuple(deal_types),
@@ -169,8 +136,11 @@ def render_sidebar(df: pd.DataFrame) -> FilterState:
             exclude_mega_deals=exclude_mega,
         )
 
-        if filters.active_count and st.button(f"Clear filters ({filters.active_count})"):
-            clear_filters()
+        if filters.active_count:
+            st.button(
+                f"Clear filters ({filters.active_count})", on_click=clear_filters,
+                kwargs={"include_quarters": False},
+            )
 
         st.divider()
         st.selectbox(

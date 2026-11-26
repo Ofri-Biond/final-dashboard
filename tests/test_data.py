@@ -59,4 +59,3 @@ def test_filter_options_degrade_to_empty_on_missing_column():
     assert filters_sidebar._list_options(df, "technologies") == []
     assert filters_sidebar._phase_options(df) == []
     assert filters_sidebar._unique_options(df, "based_at") == []
-    assert filters_sidebar._year_options(df) == [2025]

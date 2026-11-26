@@ -6,11 +6,13 @@ from assets.theme import LOGO_PATH
 from assets.theme import register as register_theme
 from components.auth import require_auth
 from components.brief_card import render_brief
+from components.compare_control import render_time_controls
 from components.filters_sidebar import render_sidebar
-from components.kpis import render_kpis
+from components.kpis import render_compare_kpis, render_kpis
 from components.report_ui import render_report_download
 from components.sections import render_raw_data, render_sections
 from components.states import empty_state, safe_render
+from lib.compare import assign_compare_group
 from lib.data import clear_deals_cache, load_deals, reset_caches, sync_now
 from lib.filters import (
     FilterState,
@@ -66,6 +68,11 @@ try:
 except Exception:
     logger.exception("Could not apply the chart palette; using the default")
 
+# Every time choice (quarters + compare) lives in one card at the top of the page, not
+# in the sidebar. It adds the chosen quarters to the filters, so it runs before filtering
+# -- and before the sidebar's report popover, so the report can use its choices.
+filters, compare = render_time_controls(deals, filters)
+
 try:
     filtered = apply_filters(deals, filters)
 except Exception:
@@ -75,7 +82,7 @@ except Exception:
     st.stop()
 
 with st.sidebar:
-    safe_render("Report download", render_report_download, filtered, deals, filters)
+    safe_render("Report download", render_report_download, filtered, deals, filters, compare)
 
 if filtered.empty:
     try:
@@ -97,7 +104,13 @@ except Exception:
     logger.exception("Could not compute the previous-period comparison")
     prev_deals, compared_to = None, None
 
-safe_render("Key metrics", render_kpis, filtered, prev_deals, filters, compared_to)
-safe_render("AI market brief", render_brief, filtered, deals, filters)
-safe_render("Charts", render_sections, filtered, filters)
-safe_render("Raw data preview", render_raw_data, filtered)
+# One view for the whole page: with a comparison on, every section below -- KPIs, AI
+# brief, charts, raw data -- and the report covers the compared deals, per group.
+grouped = assign_compare_group(filtered, compare)
+if compare.active:
+    safe_render("Key metrics", render_compare_kpis, grouped, filters, compare)
+else:
+    safe_render("Key metrics", render_kpis, filtered, prev_deals, filters, compared_to)
+safe_render("AI market brief", render_brief, filtered, deals, filters, compare)
+safe_render("Charts", render_sections, filtered, filters, compare)
+safe_render("Raw data preview", render_raw_data, grouped.frame if compare.active else filtered, compare)

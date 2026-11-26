@@ -265,3 +265,85 @@ def test_money_heatmap_empty_states_explain_themselves():
     counts.frame["value"] = 1
     thin = charts.money_heatmap(values, counts, "tech", "year", ["ADC"], "median upfront")
     assert "Too few" in thin.layout.annotations[0].text
+
+
+# --- compare mode ------------------------------------------------------------
+
+
+def _grouped_agg() -> Aggregate:
+    frame = pd.DataFrame({
+        "tech": ["ADC", "ADC", "CAR", "CAR"],
+        "grp": ["2025", "2026", "2025", "2026"],
+        "value": [3, 5, 2, 0],
+    })
+    return _agg(frame)
+
+
+_COLORS = {"2025": "#AAAAAA", "2026": "#111111"}
+
+
+def test_grouped_bars_draw_one_bar_per_group_oldest_group_on_top_and_first_in_the_legend():
+    fig = charts.grouped_bars(
+        _grouped_agg(), "tech", "grp", ["ADC", "CAR"], ["2025", "2026"], _COLORS,
+    )
+    assert [t.name for t in fig.data] == ["2026", "2025"]  # newest added first -> oldest on top
+    assert fig.layout.legend.traceorder == "reversed"  # ... and the legend still reads oldest first
+    assert fig.layout.barmode == "group"
+    assert list(fig.layout.yaxis.categoryarray) == ["CAR", "ADC"]  # first category ends on top
+    assert fig.data[1].marker.color == "#AAAAAA"
+
+
+def test_grouped_bars_count_cells_without_deals_are_zero_but_money_cells_are_gaps():
+    counts = charts.grouped_bars(_grouped_agg(), "tech", "grp", ["ADC", "CAR"], ["2025", "2026"], _COLORS)
+    assert list(counts.data[0].x) == [5, 0]
+    money_frame = _grouped_agg().frame.iloc[:3]  # CAR has no 2026 value
+    money = charts.grouped_bars(
+        _agg(money_frame), "tech", "grp", ["ADC", "CAR"], ["2025", "2026"], _COLORS, value_kind="money",
+    )
+    assert list(money.data[0].x) == [5, None]
+    assert money.layout.xaxis.tickprefix == "$" and money.layout.xaxis.ticksuffix == "M"
+
+
+def test_grouped_bars_share_hover_carries_the_deal_count():
+    fig = charts.grouped_bars(
+        _grouped_agg(), "tech", "grp", ["ADC", "CAR"], ["2025", "2026"], _COLORS,
+        value_kind="share", counts=_grouped_agg(),
+    )
+    assert list(fig.data[0].customdata) == [5, 0]
+    assert fig.layout.xaxis.ticksuffix == "%"
+
+
+def test_grouped_bars_empty_input_says_why():
+    empty = _agg(pd.DataFrame(columns=["tech", "grp", "value"]))
+    fig = charts.grouped_bars(empty, "tech", "grp", [], [], {})
+    assert fig.layout.annotations[0].text and len(fig.data) == 0
+
+
+def test_faceted_share_bars_has_one_subplot_per_facet_and_one_legend_entry_per_segment():
+    frame = pd.DataFrame({
+        "tech": ["ADC"] * 4, "phase": ["P1", "P2", "P1", "P2"],
+        "grp": ["2025", "2025", "2026", "2026"], "value": [60.0, 40.0, 30.0, 70.0],
+    })
+    counts = _agg(frame.assign(value=[6, 4, 3, 7]))
+    fig = charts.faceted_share_bars(
+        _agg(frame), counts, "tech", "phase", "grp", ["ADC"], ["P1", "P2"], ["2025", "2026"],
+        {"P1": "#111111", "P2": "#999999"},
+    )
+    assert [a.text for a in fig.layout.annotations] == ["2025", "2026"]
+    assert sorted(t.name for t in fig.data if t.showlegend) == ["P1", "P2"]
+    assert len(fig.data) == 4
+
+
+def test_stacked_share_x_order_keeps_named_periods_in_chronological_order():
+    frame = pd.DataFrame({"grp": ["Zeta", "Alpha"], "kind": ["a", "a"], "value": [100.0, 100.0]})
+    fig = charts.stacked_share(_agg(frame), x="grp", color="kind", x_order=["Zeta", "Alpha"])
+    assert list(fig.layout.xaxis.categoryarray) == ["Zeta", "Alpha"]
+
+
+def test_group_colors_ramp_one_hue_from_light_to_full():
+    from assets import theme
+
+    colors = theme.group_colors(["2024", "2025", "2026"])
+    assert colors["2026"] == theme.primary_color() and colors["2024"] != colors["2026"]
+    assert list(colors) == ["2024", "2025", "2026"]
+    assert theme.group_colors(["only"]) == {"only": theme.primary_color()}

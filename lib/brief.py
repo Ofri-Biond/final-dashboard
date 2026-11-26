@@ -35,6 +35,39 @@ SYSTEM_PROMPT = (
     "No hype, no advice, no filler."
 )
 
+# Appended when the fact pack carries a `comparison` (the user is comparing years or
+# custom periods): the brief must then be about how the groups differ.
+COMPARE_PROMPT = (
+    " The user is COMPARING the groups listed in fact_pack.comparison.groups (years or "
+    "custom periods, earliest first). Write the brief as a comparison: every bullet says "
+    "how the groups differ on one thing (deal volume, money, technology mix, development "
+    "stage, geography, who is active), naming the groups exactly as given and citing each "
+    "group's own figure. Use comparison.first_vs_last for changes -- never compute a "
+    "difference yourself. In the rest of the fact pack 'current' means the latest group "
+    "and 'prior' the earliest. If a caveat says the groups cover different numbers of "
+    "years, compare shares and medians, not raw counts or totals. Insights: differences "
+    "between the groups that the headline numbers hide. Write plain English for an "
+    "executive: never mention the fact pack, its sections or its field names (nothing "
+    "with an underscore, no 'first-vs-last'), and never write 'current', 'prior' or "
+    "'window' -- name the group instead."
+)
+
+
+FOCUS_PROMPT = (
+    " The view is limited to the single year or period in fact_pack.comparison.groups: "
+    "describe that group, naming it exactly as given."
+)
+
+
+def system_prompt_for(fact_pack: dict) -> str:
+    """The base prompt, plus instructions for the view the pack describes: a
+    comparison (two or more groups), a single year/period, or neither."""
+    groups = (fact_pack.get("comparison") or {}).get("groups") or []
+    if len(groups) >= 2:
+        return SYSTEM_PROMPT + COMPARE_PROMPT
+    return SYSTEM_PROMPT + (FOCUS_PROMPT if groups else "")
+
+
 _OUTPUT_SCHEMA = {
     "type": "object",
     "properties": {
@@ -254,7 +287,7 @@ def _call_model(fact_pack: dict, llm_rows: list[dict]) -> dict:
     response = client.messages.create(
         model=MODEL,
         max_tokens=4000,
-        system=SYSTEM_PROMPT,
+        system=system_prompt_for(fact_pack),
         messages=[{
             "role": "user",
             "content": json.dumps({"fact_pack": fact_pack, "news": llm_rows}, indent=2),

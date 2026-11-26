@@ -43,10 +43,11 @@ def download_button(sheets: dict[str, pd.DataFrame], filename: str, key: str) ->
     per frame in `sheets` (e.g. {"Deal count": ..., "Disclosed value": ...}).
     """
     st.download_button(
-        "Export",
+        "",
         data=to_excel_bytes(sheets),
         file_name=f"{filename}.xlsx",
         icon=":material/download:",
+        help="Download this chart's data (Excel)",
         key=f"{key}_xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
@@ -56,22 +57,26 @@ def coverage_caption(coverage: Coverage) -> None:
     st.caption(coverage.note())
 
 
-def clear_filters() -> None:
-    """Reset every filter widget to FilterState()'s defaults, in both session_state
-    (the widget values) and the URL (bind="query-params" mirrors session_state
-    there) -- then rerun. Shared by the sidebar's Clear button and empty_state's.
+def clear_filters(include_quarters: bool = True) -> None:
+    """Reset the filter widgets to FilterState()'s defaults. Use as a button callback
+    (`on_click=clear_filters`): a callback runs before the widgets are drawn again, which
+    is the only point where their values may be set -- and setting the value is how a
+    widget bound to the URL (bind="query-params") is cleared; Streamlit refuses to have
+    a bound URL param deleted directly. `include_quarters=False` leaves the Quarters
+    choice in the period card alone (the sidebar's button clears the sidebar only).
     """
-    for key in FilterState.__dataclass_fields__:
-        st.session_state.pop(key, None)
-        st.query_params.pop(key, None)
-    st.rerun()
+    defaults = FilterState()
+    for name in FilterState.__dataclass_fields__:
+        if name == "years" or (name == "periods" and not include_quarters):
+            continue  # "years" has no widget any more; quarters belong to the period card
+        value = getattr(defaults, name)
+        st.session_state[name] = list(value) if isinstance(value, tuple) else value
 
 
 def empty_state(culprits: list[str]) -> None:
     culprit_text = " and ".join(culprits) if culprits else "the current filters"
     st.info(f"No deals match {culprit_text}. Try clearing a filter.")
-    if st.button("Clear filters", key="empty_state_clear"):
-        clear_filters()
+    st.button("Clear filters", key="empty_state_clear", on_click=clear_filters)
 
 
 def display_frame(df: pd.DataFrame) -> pd.DataFrame:

@@ -22,12 +22,13 @@ from datetime import datetime
 import pandas as pd
 import streamlit as st
 
+from components.brief_card import brief_inputs
 from components.money_selector import current_money_metric
 from lib.brief import cached_brief_for
+from lib.compare import OFF_SPEC, CompareSpec, assign_compare_group, describe
 from lib.data import get_sync_state
-from lib.extras import get_extras_context
-from lib.facts import build_fact_pack
-from lib.filters import FilterState, describe
+from lib.filters import FilterState
+from lib.filters import describe as describe_filters
 from lib.money import MoneyMetric
 from lib.report import build_excel_report, build_pdf_report
 from lib.report_data import build_aggregate_tables, build_chart_panels
@@ -35,8 +36,13 @@ from lib.report_data import build_aggregate_tables, build_chart_panels
 logger = logging.getLogger(__name__)
 
 
-def _fingerprint(df: pd.DataFrame, filters: FilterState, money: MoneyMetric) -> tuple:
-    return (describe(filters), filters.exclude_mega_deals, money.key, tuple(df["record_id"]))
+def _fingerprint(
+    df: pd.DataFrame, filters: FilterState, money: MoneyMetric, compare: CompareSpec
+) -> tuple:
+    return (
+        describe_filters(filters), filters.exclude_mega_deals, money.key, compare,
+        tuple(df["record_id"]),
+    )
 
 
 def _render_format_button(
@@ -78,12 +84,21 @@ def _render_format_button(
         st.rerun()  # re-enter this function so the now-cached bytes render as a real download button
 
 
-def render_report_download(df_filtered: pd.DataFrame, df_all: pd.DataFrame, filters: FilterState) -> None:
+def render_report_download(
+    df_filtered: pd.DataFrame,
+    df_all: pd.DataFrame,
+    filters: FilterState,
+    compare: CompareSpec = OFF_SPEC,
+) -> None:
+    """With a comparison on, the report covers the compared deals only -- the same
+    view as the page: deals sheet, tables, KPI lines, charts and the brief."""
     with st.popover("Download report", icon=":material/download:"):
         money = current_money_metric()
-        fingerprint = _fingerprint(df_filtered, filters, money)
-        extras = get_extras_context(df_filtered, filters)
-        fact_pack = build_fact_pack(df_filtered, df_all, filters)
+        fingerprint = _fingerprint(df_filtered, filters, money, compare)
+        grouped = assign_compare_group(df_filtered, compare)
+        view = grouped.frame if compare.active else df_filtered
+        compare_line = describe(compare, grouped) or None
+        fact_pack, extras = brief_inputs(df_filtered, df_all, filters, compare)
         brief = cached_brief_for(fact_pack, extras)
         sync_state = get_sync_state()
 
@@ -92,16 +107,18 @@ def render_report_download(df_filtered: pd.DataFrame, df_all: pd.DataFrame, filt
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             fingerprint,
             lambda generated_at: build_excel_report(
-                df_filtered, fact_pack, brief,
-                build_aggregate_tables(df_filtered, filters, money), extras, filters, sync_state, generated_at,
+                view, fact_pack, brief,
+                build_aggregate_tables(view, filters, money, compare=compare), extras, filters,
+                sync_state, generated_at, compare_line,
             ),
         )
         _render_format_button(
             "pdf", "PDF", "pdf", "application/pdf",
             fingerprint,
             lambda generated_at: build_pdf_report(
-                df_filtered, fact_pack, brief,
-                build_chart_panels(df_filtered, filters, money), extras, filters, sync_state, generated_at,
+                view, fact_pack, brief,
+                build_chart_panels(df_filtered, filters, money, compare=compare), extras, filters,
+                sync_state, generated_at, compare_line,
             ),
         )
 

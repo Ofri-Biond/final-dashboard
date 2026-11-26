@@ -162,9 +162,11 @@ def share_shift_finding(
     category: str,
     counts: Aggregate | None = None,
     min_deals: int = 1,
+    order: list | None = None,
 ) -> str:
     """`agg` is a `share()` result grouped by category and `within` (e.g. year).
-    Tracks one named `category` (e.g. "Early stage") from the first to the last period.
+    Tracks one named `category` (e.g. "Early stage") from the first to the last period
+    (`order` = the periods in the order they should be read, for named compare periods).
     With `counts` (the deal counts behind `agg`), periods with fewer than `min_deals`
     deals are skipped -- "100% in 2010" off a single deal is not a trend.
     """
@@ -173,7 +175,8 @@ def share_shift_finding(
         return "Not enough dated deals to show a trend."
 
     group_col = group_column(agg, within)
-    periods = sorted(frame[within].unique())
+    present = set(frame[within].unique())
+    periods = [p for p in order if p in present] if order else sorted(present)
     if counts is not None and min_deals > 1:
         per_period = counts.frame.groupby(within)["value"].sum()
         periods = [p for p in periods if per_period.get(p, 0) >= min_deals]
@@ -244,3 +247,55 @@ def peak_cell_finding(values: Aggregate, counts: Aggregate, label: str, min_n: i
         f"Highest {label}: {_label(category)}{where} "
         f"(${top['value']:,.0f}M, n={int(top['n'])})."
     )
+
+
+def group_change_finding(
+    agg: Aggregate,
+    group: str,
+    group_order: list[str],
+    noun: str,
+    min_total: int = 1,
+    as_percent: bool = False,
+) -> str:
+    """`agg` = one value per (category, compare `group`). Says which category rose and
+    which fell the most between the first and the last group in `group_order`.
+    `noun` is the unit ("deals"); `as_percent` formats values as "% of the group".
+    Categories with fewer than `min_total` across the groups are skipped -- a swing
+    from 1 to 3 deals isn't a trend. One group only: falls back to the leader sentence.
+    """
+    frame = agg.frame
+    if frame.empty:
+        return f"No {noun} in this selection."
+
+    category = group_column(agg, group)
+    present = set(frame[group].unique())
+    groups = [g for g in group_order if g in present]
+    if len(groups) < 2:
+        totals = frame.groupby(category)["value"].sum().reset_index()
+        return leader_finding(Aggregate(frame=totals, coverage=agg.coverage), noun)
+
+    first, last = groups[0], groups[-1]
+    table = frame.pivot_table(index=category, columns=group, values="value", aggfunc="sum")
+    table = table.reindex(columns=[first, last]).fillna(0.0)
+    table = table[table.sum(axis=1) >= min_total]
+    if table.empty:
+        return f"Too few {noun} per category to compare {first} with {last}."
+
+    def show(value: float) -> str:
+        return f"{value:.0f}%" if as_percent else _fmt(value)
+
+    def span(name: object) -> str:
+        arrow = f"{show(table.at[name, first])} → {show(table.at[name, last])}"
+        return f"({arrow})" if as_percent else f"({arrow} {noun})"
+
+    delta = table[last] - table[first]
+    parts = []
+    if delta.max() > 0:
+        top = delta.idxmax()
+        parts.append(f"{_label(top)} rose the most {span(top)}")
+    if delta.min() < 0:
+        bottom = delta.idxmin()
+        parts.append(f"{_label(bottom)} fell the most {span(bottom)}")
+    if not parts:
+        return f"No category changed between {first} and {last}."
+    return f"From {first} to {last}, {'; '.join(parts)}."

@@ -31,8 +31,9 @@ from reportlab.platypus import (
 
 from assets.theme import TEAL
 from lib.brief import Brief
+from lib.compare import GROUP_COLUMN
 from lib.export import to_excel_bytes
-from lib.facts import snapshot_lines
+from lib.facts import comparison_lines, snapshot_lines
 from lib.filters import FilterState, describe
 from lib.models import Deal
 from lib.report_data import ChartPanel
@@ -121,6 +122,11 @@ def _brief_lines(fact_pack: dict, brief: Brief | None) -> list[str]:
 
 
 def _kpi_lines(fact_pack: dict) -> list[str]:
+    """The four headline KPIs -- one line per compared group when the view is a
+    comparison (matching the KPI rows on screen), else for the whole view."""
+    per_group = comparison_lines(fact_pack)
+    if per_group:
+        return per_group
     kpis = fact_pack["kpis"]["current"]
     return [
         f"Deals: {kpis['deal_count']:,.0f}",
@@ -130,12 +136,16 @@ def _kpi_lines(fact_pack: dict) -> list[str]:
     ]
 
 
-def _meta_lines(filters: FilterState, sync_state, generated_at: datetime) -> list[str]:
-    return [
+def _meta_lines(
+    filters: FilterState, sync_state, generated_at: datetime, compare_line: str | None = None
+) -> list[str]:
+    lines = [
         f"Generated: {generated_at:%Y-%m-%d %H:%M}",
         f"Filters: {describe(filters)}",
-        _freshness_line(sync_state),
     ]
+    if compare_line:
+        lines.append(f"Compare: {compare_line}")
+    return lines + [_freshness_line(sync_state)]
 
 
 def _deals_sheet(df_filtered: pd.DataFrame) -> pd.DataFrame:
@@ -155,7 +165,7 @@ def _deals_sheet(df_filtered: pd.DataFrame) -> pd.DataFrame:
             display[col] = display[col].apply(
                 lambda v: _LIST_COLUMN_JOIN.join(str(x) for x in v) if isinstance(v, (list, tuple)) else v
             )
-    return display.rename(columns=DEAL_COLUMN_LABELS)
+    return display.rename(columns={**DEAL_COLUMN_LABELS, GROUP_COLUMN: "Compare group"})
 
 
 def _extras_sheet(extras: list[dict]) -> pd.DataFrame:
@@ -186,6 +196,7 @@ def build_excel_report(
     filters: FilterState,
     sync_state,
     generated_at: datetime,
+    compare_line: str | None = None,
 ) -> bytes:
     if df_filtered.empty:
         summary_lines = ["No deals match the selected filters."] + _meta_lines(
@@ -198,7 +209,7 @@ def build_excel_report(
             + [""]
             + _brief_lines(fact_pack, brief)
             + [""]
-            + _meta_lines(filters, sync_state, generated_at)
+            + _meta_lines(filters, sync_state, generated_at, compare_line)
         )
 
     sheets: dict[str, pd.DataFrame] = {
@@ -207,8 +218,9 @@ def build_excel_report(
         "By technology": agg_tables["By technology"],
         "By year": agg_tables["By year"],
     }
-    if "By phase" in agg_tables:
-        sheets["By phase"] = agg_tables["By phase"]
+    for optional in ("By phase", "Compare groups"):
+        if optional in agg_tables:
+            sheets[optional] = agg_tables[optional]
     if extras:
         sheets["Related news"] = _extras_sheet(extras)
 
@@ -307,6 +319,7 @@ def build_pdf_report(
     filters: FilterState,
     sync_state,
     generated_at: datetime,
+    compare_line: str | None = None,
 ) -> bytes:
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(
@@ -318,6 +331,7 @@ def build_pdf_report(
         Paragraph("Biond BD Intelligence Dashboard", _STYLES["Title"]),
         _p(f"Report generated {generated_at:%Y-%m-%d %H:%M} — {describe(filters)}"),
         _p(_freshness_line(sync_state)),
+        *([_p(f"Compare: {compare_line}")] if compare_line else []),
         Spacer(1, 0.15 * inch),
     ]
 
@@ -341,6 +355,8 @@ def build_pdf_report(
             story.append(_chart_image(images[panel.key]))
         if panel.coverage is not None:
             story.append(_p(panel.coverage.note(), _ITALIC))
+        for group, coverage in panel.group_coverage:
+            story.append(_p(f"{group}: {coverage.note()}", _ITALIC))
         if panel.note:
             story.append(_p(panel.note, _ITALIC))
         story.append(Spacer(1, 0.1 * inch))
